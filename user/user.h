@@ -30,6 +30,7 @@ int sync(void);
 // Copy up to max non-UNUSED entries into buf and return the count.
 // Return 0 for max == 0, or -1 for max < 0 or an invalid buffer when max > 0.
 int getprocs(struct pinfo *buf, int max);
+int setnice(int pid, int nice);
 
 // ulib.c
 int stat(const char *, struct stat *);
