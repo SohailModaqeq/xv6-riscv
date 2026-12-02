@@ -96,6 +96,11 @@ struct proc {
   uint wait_ticks;      // Consecutive ticks spent runnable
   int burst_time;       // Estimated CPU burst in ticks
   int confidence;       // Acceptance threshold (0 to 100)
+#ifdef SJF_TEST
+  uint sjf_test_children;
+  uint sjf_test_choices;
+  int sjf_test_worker;
+#endif
   int nice;
   uint weight;
   uint64 vruntime;
