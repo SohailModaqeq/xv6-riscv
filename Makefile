@@ -60,8 +60,10 @@ ifeq ($(SCHEDULER),RR)
 $K/%.o: CPPFLAGS += -DSCHEDULER_RR
 else ifeq ($(SCHEDULER),MLFQ)
 $K/%.o: CPPFLAGS += -DSCHEDULER_MLFQ
+else ifeq ($(SCHEDULER),CFS)
+$K/%.o: CPPFLAGS += -DSCHEDULER_CFS
 else
-$(error Unknown SCHEDULER '$(SCHEDULER)'; use RR or MLFQ)
+$(error Unknown SCHEDULER '$(SCHEDULER)'; use RR, MLFQ or CFS)
 endif
 
 CC = $(TOOLPREFIX)gcc
@@ -144,6 +146,7 @@ UPROGS=\
 	$U/_echo\
 	$U/_ps\
 	$U/_procstest\
+	$U/_cfstest\
 	$U/_mlfqtest\
 	$U/_forktest\
 	$U/_grep\

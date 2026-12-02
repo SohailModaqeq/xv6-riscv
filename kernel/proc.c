@@ -27,6 +27,19 @@ extern char trampoline[]; // trampoline.S
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
 
+// Nice values -20 through 19, in order; nice 0 has weight 1024.
+static const uint nice_weights[] = {
+  88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916,
+   9548,  7620,  6100,  4904,  3906,  3121,  2501,  1991,  1586,  1277,
+   1024,   820,   655,   526,   423,   335,   272,   215,   172,   137,
+    110,    87,    70,    56,    45,    36,    29,    23,    18,    15,
+};
+
+#ifdef SCHEDULER_CFS
+static struct spinlock cfs_dispatch_lock;
+static uint64 cfs_min_vruntime;
+#endif
+
 #ifdef SCHEDULER_MLFQ
 static uint64 mlfq_ticks;
 static uint64 entry_order;
@@ -44,6 +57,15 @@ record_queue_entry(struct proc *p)
 static void
 make_runnable(struct proc *p)
 {
+#ifdef SCHEDULER_CFS
+  // A preempted process keeps its accounted runtime. New and waking
+  // processes start no earlier than the current scheduling floor.
+  if (p->state != RUNNING) {
+    uint64 floor = __atomic_load_n(&cfs_min_vruntime, __ATOMIC_RELAXED);
+    if (p->vruntime < floor)
+      p->vruntime = floor;
+  }
+#endif
 #ifdef SCHEDULER_MLFQ
   record_queue_entry(p);
 #endif
@@ -75,6 +97,9 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+#ifdef SCHEDULER_CFS
+  initlock(&cfs_dispatch_lock, "cfs_dispatch");
+#endif
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -153,6 +178,11 @@ found:
   p->wait_ticks = 0;
   p->burst_time = 2;
   p->confidence = 50;
+  p->nice = 0;
+  p->weight = nice_weights[20];
+  p->vruntime = 0;
+  p->cfs_slice = 0;
+  p->cfs_ticks = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -674,6 +704,69 @@ pick_rr(int level, int *next)
 }
 #endif
 
+int
+setnice(int pid, int nice)
+{
+  if (pid <= 0 || nice < -20 || nice > 19)
+    return -1;
+
+  for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->state != ZOMBIE && p->pid == pid) {
+      p->nice = nice;
+      p->weight = nice_weights[nice + 20];
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+#ifdef SCHEDULER_CFS
+// Serialize dispatch decisions, but sample one process lock at a time.
+// Return the winner locked; cfs_dispatch_lock never crosses swtch().
+static struct proc *
+pick_cfs(void)
+{
+  struct proc *best = 0;
+  uint64 minimum = (uint64)-1, best_runtime = (uint64)-1;
+  int best_pid = 0;
+  uint total_weight = 0;
+
+  acquire(&cfs_dispatch_lock);
+  for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE || p->state == RUNNING) {
+      total_weight += p->weight;
+      if (p->vruntime < minimum)
+        minimum = p->vruntime;
+    }
+    if (p->state == RUNNABLE &&
+        (best == 0 || p->vruntime < best_runtime ||
+         (p->vruntime == best_runtime && p->pid < best_pid))) {
+      best = p;
+      best_runtime = p->vruntime;
+      best_pid = p->pid;
+    }
+    release(&p->lock);
+  }
+
+  if (total_weight &&
+      minimum > __atomic_load_n(&cfs_min_vruntime, __ATOMIC_RELAXED))
+    __atomic_store_n(&cfs_min_vruntime, minimum, __ATOMIC_RELAXED);
+
+  if (best) {
+    acquire(&best->lock);
+    uint slice = CFS_PERIOD * best->weight / total_weight;
+    best->cfs_slice = slice < CFS_MIN_GRAN ? CFS_MIN_GRAN : slice;
+    best->cfs_ticks = 0;
+  }
+  release(&cfs_dispatch_lock);
+  return best;
+}
+#endif
+
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
 // Scheduler never returns.  It loops, doing:
@@ -701,7 +794,15 @@ scheduler(void)
     intr_on();
     intr_off();
 
-#ifdef SCHEDULER_MLFQ
+#if defined(SCHEDULER_CFS)
+    p = pick_cfs();
+    if (p) {
+      runproc(c, p);
+      release(&p->lock);
+    } else {
+      asm volatile("wfi");
+    }
+#elif defined(SCHEDULER_MLFQ)
     p = pick_rr(1, &next_rr);
     if (p == 0)
       p = pick_sjf(&sjf_seed);
@@ -962,6 +1063,9 @@ procdump(void)
     else
       state = "???";
     printk("%d %s %s", p->pid, state, p->name);
+#ifdef SCHEDULER_CFS
+    printk(" nice=%d vruntime=%lu", p->nice, p->vruntime);
+#endif
     printk("\n");
   }
 }

@@ -33,7 +33,15 @@ trapinithart(void)
 static void
 timer_yield(void)
 {
-#ifdef SCHEDULER_MLFQ
+#if defined(SCHEDULER_CFS)
+  struct proc *p = myproc();
+  acquire(&p->lock);
+  p->vruntime += (uint64)1024 * CFS_VRUNTIME_SCALE / p->weight;
+  int expired = ++p->cfs_ticks >= p->cfs_slice;
+  release(&p->lock);
+  if (!expired)
+    return;
+#elif defined(SCHEDULER_MLFQ)
   struct proc *p = myproc();
   acquire(&p->lock);
   int expired = p->queue_level == 2;

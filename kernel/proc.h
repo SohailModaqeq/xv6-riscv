@@ -96,6 +96,11 @@ struct proc {
   uint wait_ticks;      // Consecutive ticks spent runnable
   int burst_time;       // Estimated CPU burst in ticks
   int confidence;       // Acceptance threshold (0 to 100)
+  int nice;
+  uint weight;
+  uint64 vruntime;
+  uint cfs_slice;
+  uint cfs_ticks;
 
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process
