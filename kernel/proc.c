@@ -178,6 +178,11 @@ found:
   p->wait_ticks = 0;
   p->burst_time = 2;
   p->confidence = 50;
+#ifdef SJF_TEST
+  p->sjf_test_children = 0;
+  p->sjf_test_choices = 0;
+  p->sjf_test_worker = 0;
+#endif
   p->nice = 0;
   p->weight = nice_weights[20];
   p->vruntime = 0;
@@ -325,6 +330,14 @@ kfork(void)
   struct proc *p = myproc();
 
   // Allocate process.
+#ifdef SJF_TEST
+  int sjf_burst = 0;
+  acquire(&p->lock);
+  if (strncmp(p->name, "sjftest", sizeof("sjftest")) == 0 &&
+      !p->sjf_test_worker && p->sjf_test_children < 2)
+    sjf_burst = p->sjf_test_children++ == 0 ? 4 : 12;
+  release(&p->lock);
+#endif
   if ((np = allocproc()) == 0) {
     return -1;
   }
@@ -351,6 +364,14 @@ kfork(void)
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
+#ifdef SJF_TEST
+  if (sjf_burst != 0) {
+    np->sjf_test_worker = 1;
+    np->queue_level = 2;
+    np->burst_time = sjf_burst;
+    np->confidence = 80;
+  }
+#endif
 #ifdef RR_TEST
   // Put only the test driver's children in queue 1 to exercise RR before aging.
   if (strncmp(p->name, "rrtest", sizeof("rrtest")) == 0)
@@ -394,6 +415,12 @@ void
 kexit(int status)
 {
   struct proc *p = myproc();
+
+#ifdef SJF_TEST
+  if (p->sjf_test_worker)
+    printk("sjftest: pid=%d burst=%d confidence=%d contested_dispatches=%u\n",
+           p->pid, p->burst_time, p->confidence, p->sjf_test_choices);
+#endif
 
   if (p == initproc)
     panic("init exiting");
@@ -543,6 +570,9 @@ pick_sjf(uint *seed)
     struct proc *p;
     int pid;
     int burst;
+#ifdef SJF_TEST
+    int test_worker;
+#endif
   } candidates[NPROC];
   int count = 0;
 
@@ -560,6 +590,9 @@ pick_sjf(uint *seed)
       candidates[i].p = p;
       candidates[i].pid = p->pid;
       candidates[i].burst = p->burst_time;
+#ifdef SJF_TEST
+      candidates[i].test_worker = p->sjf_test_worker;
+#endif
     }
     release(&p->lock);
   }
@@ -572,8 +605,15 @@ pick_sjf(uint *seed)
     acquire(&p->lock);
     if (p->pid == candidates[i].pid && p->state == RUNNABLE &&
         p->queue_level == 2) {
-      if (i == count - 1 || sjf_roll(seed) <= (uint)p->confidence)
+      if (i == count - 1 || sjf_roll(seed) <= (uint)p->confidence) {
+#ifdef SJF_TEST
+        // On one hart, both candidates remain ready throughout this decision.
+        if (count == 2 && p->sjf_test_worker &&
+            candidates[0].test_worker && candidates[1].test_worker)
+          p->sjf_test_choices++;
+#endif
         return p;
+      }
       fallback = p;
       fallback_pid = p->pid;
     }

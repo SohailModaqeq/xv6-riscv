@@ -190,6 +190,14 @@ $K/%.o: CPPFLAGS += -DMLFQ_TEST
 UPROGS += $U/_agelive
 endif
 
+ifeq ($(SJF_TEST),1)
+ifneq ($(SCHEDULER),MLFQ)
+$(error SJF_TEST=1 requires SCHEDULER=MLFQ)
+endif
+$K/%.o: CPPFLAGS += -DSJF_TEST
+UPROGS += $U/_sjftest
+endif
+
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
 
